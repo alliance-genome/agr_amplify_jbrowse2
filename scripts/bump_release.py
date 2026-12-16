@@ -167,7 +167,7 @@ def copy_data(plan, old, new, dry_run, overwrite):
         if dst_count and not overwrite:
             print(f"    destination already has {dst_count} objects; "
                   f"skipping copy (use --overwrite to copy anyway)")
-            results.append((bucket, old_key, new_key))
+            results.append((bucket, old_key, new_key, False))
             continue
 
         if dry_run:
@@ -178,23 +178,39 @@ def copy_data(plan, old, new, dry_run, overwrite):
                   "--only-show-errors", src, dst], check=False, capture=False)
         if cp.returncode != 0:
             die(f"aws s3 cp failed for {src} (exit {cp.returncode})")
-        results.append((bucket, old_key, new_key))
+        results.append((bucket, old_key, new_key, True))
     return results
 
 
 def verify_copies(results):
+    """
+    Compare each destination against its source by object count and size.
+
+    A mismatch is fatal only for prefixes this run actually copied.  A
+    destination that already existed and differs from the old release is
+    normal: it usually means the real data for the new release has already
+    been loaded, which is exactly what we want.  Those are reported as
+    PRESENT and the run carries on.
+    """
     print("\n=== Verifying copies (object count and total size) ===")
-    ok = True
-    for bucket, old_key, new_key in results:
+    failed = []
+    for bucket, old_key, new_key, copied in results:
         sc, ss = s3_summary(bucket, old_key)
         dc, ds = s3_summary(bucket, new_key)
-        status = "OK" if (sc, ss) == (dc, ds) else "MISMATCH"
-        if status != "OK":
-            ok = False
+        same = (sc, ss) == (dc, ds)
+        if copied:
+            status = "OK" if same else "MISMATCH"
+            if not same:
+                failed.append(new_key)
+        else:
+            status = "SAME" if same else "PRESENT"
         print(f"  {status:8} s3://{bucket}/{new_key}  "
               f"{dc}/{sc} objects, {ds:,}/{ss:,} bytes")
-    if not ok:
-        die("one or more copies do not match their source")
+    print("  OK/MISMATCH: copied this run; "
+          "SAME/PRESENT: already existed (PRESENT = differs from old release, "
+          "probably real data)")
+    if failed:
+        die("copies do not match their source: " + ", ".join(failed))
 
 
 def rewrite_config(path, raw, old, new, dry_run):
